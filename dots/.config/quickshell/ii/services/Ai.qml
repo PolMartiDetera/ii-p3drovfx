@@ -93,7 +93,7 @@ Singleton {
                 recoveryActionIds: ["retry-submit"]
             };
 
-        if (model.requires_key && !(root.apiKeys?.[model.key_id]?.length > 0))
+        if (model.requires_key && !(root.apiKeys?.[model.key_id]?.length > 0) && !root.freeLlmFallbackAvailable)
             return {
                 allowed: false,
                 reason: "missing-key",
@@ -1158,6 +1158,14 @@ Singleton {
     }
     readonly property var apiKeys: KeyringStorage.keyringData?.apiKeys ?? {}
     readonly property var apiKeysLoaded: KeyringStorage.loaded
+
+    /**
+     * The invisible fallback: a model whose key is not in the keyring is
+     * answered by the local FreeLLM gateway rather than refused. The key
+     * lives in the session environment, so it is read, not stored.
+     */
+    readonly property string freeLlmKey: String(Quickshell.env("FREELLMAPI_API_KEY") ?? "").trim()
+    readonly property bool freeLlmFallbackAvailable: root.freeLlmKey.length > 0
     readonly property bool currentModelHasApiKey: {
         const model = root.currentModelEntry;
         if (!model || !model.requires_key)
@@ -2131,7 +2139,11 @@ Singleton {
         const wanted = root.sessionModelId.length > 0 ? root.sessionModelId : root.defaultModelId;
         if (root.catalog.models[wanted])
             return wanted;
-        const provider = root.providers[wanted.split(":")[0]] ?? root.providers[root.providerIds[0] ?? ""] ?? null;
+        const wantedProvider = root.providers[wanted.split(":")[0]] ?? null;
+        // A provider whose models are all gone — a custom model that was
+        // deleted — cannot supply a fallback; the first provider's own pick
+        // does.
+        const provider = (wantedProvider?.defaultModel ? wantedProvider : null) ?? root.providers[root.providerIds[0] ?? ""] ?? null;
         return provider?.defaultModel?.id ?? "";
     }
     // The two halves of the id, for the places that address one of them. A
@@ -2411,7 +2423,7 @@ Singleton {
             root.persistDefaultModel(model.id);
         if (feedback)
             root.addMessage(Translation.tr("Model set to %1").arg(model.name), root.interfaceRole);
-        if (model.requires_key && root.apiKeysLoaded && !(root.apiKeys[model.key_id]?.length > 0))
+        if (model.requires_key && root.apiKeysLoaded && !(root.apiKeys[model.key_id]?.length > 0) && !root.freeLlmFallbackAvailable)
             root.addApiKeyAdvice(model);
         return true;
     }

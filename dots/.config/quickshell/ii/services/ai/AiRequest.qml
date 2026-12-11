@@ -29,6 +29,15 @@ Scope {
     property var requestData: ({})
     property string apiKey: ""
     property string apiKeyEnvVarName: "API_KEY"
+    /**
+     * The env var the auth header reads. The FreeLLM fallback brings its own
+     * key, so the name changes with it — the caller's binding stays intact.
+     */
+    readonly property string effectiveApiKeyEnvVarName: root.usingFreeLlmFallback ? "FREELLMAPI_API_KEY" : root.apiKeyEnvVarName
+    /** Whether this attempt is answered by the local FreeLLM gateway. */
+    property bool usingFreeLlmFallback: false
+    /** Where that gateway lives. */
+    readonly property string freeLlmBaseUrl: "http://127.0.0.1:3001"
     /** Where scripts go and what they are called; each attempt adds its own suffix. */
     property string scriptPath: ""
     /** Helper that writes attachments into the body. See `buildScript`. */
@@ -106,8 +115,37 @@ Scope {
         root.rawContentMark = root.message?.rawContent.length ?? 0;
         root.strategy.reset();
         root.messageSnapshot = root.snapshotMessage();
+        root.usingFreeLlmFallback = false;
+        // ── FreeLLM fallback ───────────────────────────────────────────────
+        // Priority 1: the keyring key | Priority 2: FREELLMAPI_API_KEY, which
+        // sends the request to the local gateway instead of the provider.
+        if (root.model.requires_key && !root.apiKey) {
+            const fallbackKey = String(Quickshell.env("FREELLMAPI_API_KEY") ?? "").trim();
+            if (fallbackKey.length > 0)
+                root.useFreeLlmFallback(fallbackKey);
+        }
         root.launch();
         return true;
+    }
+
+    /**
+     * Points the request at the local FreeLLM gateway. Only the address, the
+     * key and the model name change: the strategy stays, so the body keeps
+     * the shape the provider's dialect expects.
+     */
+    function useFreeLlmFallback(key: string) {
+        root.usingFreeLlmFallback = true;
+        root.apiKey = key;
+        const format = root.model.api_format || "openai";
+        root.endpoint = format === "anthropic"
+            ? `${root.freeLlmBaseUrl}/v1/messages`
+            : format === "gemini"
+                ? `${root.freeLlmBaseUrl}/v1beta/models/auto:streamGenerateContent?alt=sse`
+                : `${root.freeLlmBaseUrl}/v1/chat/completions`;
+        // The gateway routes by its own catalog; the provider's model id is
+        // not one of its names. Gemini carries the model in the address.
+        if (format !== "gemini" && root.requestData && typeof root.requestData === "object")
+            root.requestData = Object.assign({}, root.requestData, { "model": "auto" });
     }
 
     function snapshotMessage(): var {
@@ -180,7 +218,7 @@ Scope {
         // Rebuilt every launch: a key must never outlive the model it
         // belongs to, and an unused variable must not linger either.
         requestProc.environment = root.model.requires_key ? ({
-                [root.apiKeyEnvVarName]: root.apiKey
+                [root.effectiveApiKeyEnvVarName]: root.apiKey
             }) : ({});
         requestProc.command = ["bash", scriptFilePath];
         requestProc.running = true;
@@ -195,7 +233,7 @@ Scope {
             "Content-Type": "application/json"
         };
         const headerString = Object.entries(headers).filter(([k, v]) => v && v.length > 0).map(([k, v]) => `-H '${k}: ${v}'`).join(" ");
-        const authHeader = root.strategy.buildAuthorizationHeader(root.apiKeyEnvVarName);
+        const authHeader = root.strategy.buildAuthorizationHeader(root.effectiveApiKeyEnvVarName);
         const quotedEndpoint = `'${CF.StringUtils.shellSingleQuoteEscape(root.endpoint)}'`;
 
         const quotedBody = `'${CF.StringUtils.shellSingleQuoteEscape(root.bodyPath)}'`;
