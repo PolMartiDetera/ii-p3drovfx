@@ -41,14 +41,21 @@ update cannot undo them:
 
 ## Keeping upstream updates
 
-The shell updates from this fork, so upstream changes travel through it:
+The shell updates from this fork, so upstream changes travel through it.
+
+`ii-sync-upstream` (`~/.local/bin/ii-sync-upstream`, clone at
+`~/Projects/ii-p3drovfx-fork`, origin = this fork, upstream = P3DROVFX) merges
+upstream/dev into the fork and pushes. It runs on its own every six hours from
+a systemd user timer (`ii-sync-upstream.timer`); the log is at
+`~/.local/state/ii-p3drovfx/sync.log`. It can also be run by hand.
+
+If upstream ever edits one of the two patched files, the merge keeps the local
+version and says so in the log.
+
+Syncing is separate from deploying on purpose: deploying restarts the shell,
+so that stays a deliberate act. When the fork has new commits, the shell's
+own update button offers them:
 
 ```sh
-ii-sync-upstream                 # merge upstream dev into this fork, push
-ii-p3drovfx update --keep-config # deploy what the fork now holds
+ii-p3drovfx update --keep-config
 ```
-
-`ii-sync-upstream` lives in `~/.local/bin/` and works on a clone at
-`~/Projects/ii-p3drovfx-fork` (origin = this fork, upstream = P3DROVFX). If
-upstream ever edits one of the two patched files, the merge keeps the local
-version and says so.
