@@ -7467,6 +7467,14 @@ Singleton {
             }
 
             /**
+             * Standalone ii Weather app (apps/weather.qml).
+             */
+            property JsonObject weatherApp: JsonObject {
+                property bool enable: true
+                property bool openFloating: true
+            }
+
+            /**
              * The clock app. Only whether it exists lives out here; every clock option is
              * edited from the app's own settings page.
              */
@@ -7662,6 +7670,8 @@ Singleton {
              * `iiTools.vitals.enable` is on and kept in ~/.local/state/quickshell/user/vitals.
              */
             property JsonObject vitals: JsonObject {
+                property bool enable: true
+                property bool openFloating: true
                 // Where steps come from: "auto" (Samsung, else Health Connect's top app),
                 // "health" (Health Connect's top app) or "phone" (the phone's own counter).
                 property string stepsFrom: "auto"
