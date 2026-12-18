@@ -138,6 +138,9 @@ Item {
         enabled: !FileManagerStyle.reducedMotion
         animation: FileManagerStyle.motionDefault.numberAnimation.createObject(this)
     }
+    // Same contract as M3ESideSheetSlot, so the panes can lay out for the rail's final width.
+    readonly property real pushOccupied: root.implicitWidth
+    readonly property real pushTarget: root.collapsed ? FileManagerStyle.railWidthCollapsed : FileManagerStyle.railWidthExpanded
 
     FileView {
         path: "/etc/hostname"
@@ -587,11 +590,21 @@ Item {
                 .replace(/:22$/, scheme === "sftp" ? "" : ":22");
             return `${scheme}://${strippedPort}`;
         };
+        // A saved server the user named keeps that name once it is mounted too.
+        const savedByKey = {};
+        const savedList = root.store?.savedServers ?? [];
+        for (let k = 0; k < savedList.length; k++) {
+            const srv = savedList[k];
+            if (srv && srv.uri)
+                savedByKey[serverKey(srv.uri)] = srv;
+        }
         for (let i = 0; i < list.length; i++) {
             const r = list[i];
             if (r.type !== "network" && r.type !== "cloud")
                 continue;
-            const lbl = String(r.label ?? r.mount);
+            const savedMatch = r.uri ? savedByKey[serverKey(r.uri)] : null;
+            const lbl = (savedMatch && savedMatch.renamed && savedMatch.label)
+                ? String(savedMatch.label) : String(r.label ?? r.mount);
             seenMounts[String(r.mount)] = true;
             if (r.uri)
                 seenUris[serverKey(r.uri)] = true;
@@ -603,7 +616,9 @@ Item {
                 trailingIcon: "eject",
                 trailingClickable: true,
                 trailingTooltip: Translation.tr("Unmount"),
-                ejectMount: String(r.mount)
+                ejectMount: String(r.mount),
+                // Only network servers are named here; rclone remotes keep their own name.
+                serverUri: (r.type === "network" && r.uri) ? String(savedMatch ? savedMatch.uri : r.uri) : ""
             });
         }
         // Pinned saved network servers (SMB / SFTP / FTP / FTPS)
@@ -1012,10 +1027,11 @@ Item {
     function openRowContextMenu(group, row, sourceItem: Item, localX: real, localY: real): void {
         if (!root.menuHost || !sourceItem || !row)
             return;
-        const g1 = [];
+        const entries = [];
         const loc = String(row.loc ?? "");
         if (loc.length > 0 && loc !== "trash" && !row.isConnectServer && !row.isSettings) {
-            g1.push({
+            entries.push({
+                id: "newTab",
                 icon: "tab",
                 label: Translation.tr("Open in new tab"),
                 onClick: () => root.store.newTab(loc)
@@ -1023,30 +1039,43 @@ Item {
         }
         if (row.pin || row.unpinPath) {
             const pinPath = String(row.pin || row.unpinPath);
-            g1.push({
+            entries.push({
+                id: "unpin",
                 icon: "keep_off",
                 label: Translation.tr("Unpin from sidebar"),
                 onClick: () => root.store.unpinFolderFromGroup(pinPath, String(group?.id ?? "places"))
             });
         } else if (group && group.id) {
-            g1.push({
+            entries.push({
+                id: "hide",
                 icon: "visibility_off",
                 label: Translation.tr("Hide from sidebar"),
                 onClick: () => root.store.toggleSideRow(String(group.id), String(row.key ?? ""))
             });
         }
-        const groups = [];
-        if (g1.length > 0)
-            groups.push(g1);
-        groups.push([
-            {
-                icon: "tune",
-                label: Translation.tr("Customize sidebar…"),
-                onClick: () => root.store.setSideEdit(true)
-            }
-        ]);
+        const serverUri = String(row.savedServer?.uri ?? row.serverUri ?? "");
+        if (serverUri.length > 0) {
+            entries.push({
+                id: "renameServer",
+                icon: "edit",
+                label: Translation.tr("Rename server…"),
+                onClick: () => {
+                    const known = (root.store.savedServers ?? []).some(srv => srv && srv.uri === serverUri);
+                    if (!known)
+                        root.store.renameSavedServer(serverUri, "");
+                    root.store.renamingServerUri = serverUri;
+                    root.store.connectServerOpen = true;
+                }
+            });
+        }
+        entries.push({
+            id: "customize",
+            icon: "tune",
+            label: Translation.tr("Customize sidebar…"),
+            onClick: () => root.store.setSideEdit(true)
+        });
         const pt = sourceItem.mapToItem(root.menuHost, localX, localY);
-        root.menuHost.openAt(pt.x, pt.y, groups, 240);
+        root.menuHost.openContext("fileManagerSidebar", pt.x, pt.y, entries, { width: 240, target: loc });
     }
 
     readonly property int locationCount: (FileManagerService.roots?.length ?? 0) + root.placesRows.length
@@ -1220,8 +1249,11 @@ Item {
                                     : Translation.tr(String(secDelegate.groupObj?.title ?? ""))
                                 collapsed: root.collapsed
                                 expanded: root.store?.sidebarSections?.[secDelegate.groupId] !== false
+                                // Write back only a header click: a change that came from the store
+                                // already matches it, and rewriting the store mid-binding is a loop.
                                 onExpandedChanged: {
-                                    if (!root.collapsed && secDelegate.groupId !== "quick")
+                                    const stored = root.store?.sidebarSections?.[secDelegate.groupId] !== false;
+                                    if (!root.collapsed && secDelegate.groupId !== "quick" && stored !== expanded)
                                         root.store.setSidebarSectionOpen(secDelegate.groupId, expanded);
                                 }
 

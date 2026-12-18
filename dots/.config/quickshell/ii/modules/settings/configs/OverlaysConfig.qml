@@ -49,6 +49,7 @@ Item {
     readonly property string notesGeneratedLogoPath: `${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-notes.png`
     readonly property string textEditorGeneratedLogoPath: `${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-texteditor.png`
     readonly property string calculatorGeneratedLogoPath: `${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-calculator.png`
+    readonly property string cameraGeneratedLogoPath: `${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-camera.png`
     readonly property string galleryDefaultScript: `${FileUtils.trimFileProtocol(Directories.scriptPath)}/gallery/set_default_viewer.sh`
     readonly property string textEditorIntegrationScript: `${FileUtils.trimFileProtocol(Directories.scriptPath)}/texteditor/system_integration.sh`
 
@@ -246,7 +247,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "primary"
                 symbol: "note_stack"
-                customLogoSource: `file://${overlaysConfigRoot.notesGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
+                customLogoSource: Config.appIconUrl("notes") || `file://${overlaysConfigRoot.notesGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
                 customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-notes.svg")}`
                 shape: MaterialShape.Shape.Cookie9Sided
                 title: Translation.tr("Notes")
@@ -305,6 +306,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "secondary"
                 symbol: "alarm"
+                customLogoSource: Config.appIconUrl("clock")
                 shape: MaterialShape.Shape.Sunny
                 title: Translation.tr("Clock")
                 summary: Translation.tr("Alarms, world clock, timers, stopwatch and pomodoro. Runs in its own process and frees all RAM on close; services stay active in the shell.")
@@ -362,6 +364,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "tertiary"
                 symbol: "graphic_eq"
+                customLogoSource: Config.appIconUrl("easyEffects")
                 shape: MaterialShape.Shape.Clover4Leaf
                 title: Translation.tr("EasyEffects")
                 summary: EasyEffects.available
@@ -420,6 +423,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "secondary"
                 symbol: "bar_chart"
+                customLogoSource: Config.appIconUrl("usage")
                 shape: MaterialShape.Shape.Cookie12Sided
                 title: Translation.tr("App usage")
                 summary: Config.options.appStats.enable
@@ -451,6 +455,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "tertiary"
                 symbol: "tune"
+                customLogoSource: Config.appIconUrl("modes")
                 shape: MaterialShape.Shape.SoftBurst
                 title: Translation.tr("Modes & Routines")
                 summary: {
@@ -487,7 +492,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "primary"
                 symbol: "mail"
-                customLogoSource: `file://${overlaysConfigRoot.emailGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
+                customLogoSource: Config.appIconUrl("email") || `file://${overlaysConfigRoot.emailGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
                 customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-email.svg")}`
                 shape: MaterialShape.Shape.Flower
                 title: Translation.tr("Email")
@@ -550,7 +555,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "secondary"
                 symbol: "calendar_month"
-                customLogoSource: `file://${overlaysConfigRoot.calendarGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
+                customLogoSource: Config.appIconUrl("calendar") || `file://${overlaysConfigRoot.calendarGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
                 customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-calendar.svg")}`
                 shape: MaterialShape.Shape.Cookie12Sided
                 title: Translation.tr("Calendar")
@@ -613,7 +618,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "tertiary"
                 symbol: "photo_library"
-                customLogoSource: `file://${overlaysConfigRoot.galleryGeneratedLogoPath}?r=${overlaysConfigRoot.galleryBrandingRev}`
+                customLogoSource: Config.appIconUrl("gallery") || `file://${overlaysConfigRoot.galleryGeneratedLogoPath}?r=${overlaysConfigRoot.galleryBrandingRev}`
                 customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-gallery.svg")}`
                 shape: MaterialShape.Shape.Cookie9Sided
                 title: Translation.tr("Gallery")
@@ -688,12 +693,73 @@ Item {
             }
 
             AppCard {
+                id: cameraCard
+                width: shelf.cardWidth
+                height: shelf.cardHeight
+                accent: "primary"
+                symbol: "photo_camera"
+                customLogoSource: `file://${overlaysConfigRoot.cameraGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
+                customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-camera.svg")}`
+                shape: MaterialShape.Shape.Cookie4Sided
+                title: Translation.tr("Camera")
+                summary: Translation.tr("V4L2 camera with live preview, photos and video with audio. Runs in its own process and frees all RAM on close.")
+                keys: {
+                    const bind = HyprlandBinds.effective.find(row => row.kind === "bind"
+                        && String(row.action ?? "").includes("quickshell:cameraOpen"));
+                    if (!bind)
+                        return [];
+                    const mods = Array.from(bind.mods ?? []).map(m => m.charAt(0) + m.slice(1).toLowerCase());
+                    return mods.concat([String(bind.key ?? "").toUpperCase()]).filter(Boolean);
+                }
+                checked: Config.options.cameraApp?.enable ?? true
+                onToggled: value => {
+                    if (Config.ready && Config.options.cameraApp)
+                        Config.options.cameraApp.enable = value;
+                }
+                onOpenRequested: GlobalStates.openCameraApp()
+
+                ColorsChip {
+                    readonly property bool isFloating: Config.options.cameraApp?.openFloating ?? true
+                    symbol: isFloating ? "picture_in_picture_alt" : "grid_view"
+                    label: isFloating ? Translation.tr("Floating") : Translation.tr("Tiling")
+                    chosen: isFloating
+                    colContent: cameraCard.colOnPlate
+                    colChosen: cameraCard.colStrong
+                    colOnChosen: cameraCard.colOnStrong
+                    onClicked: {
+                        if (Config.ready && Config.options.cameraApp)
+                            Config.options.cameraApp.openFloating = !isFloating;
+                    }
+                    StyledToolTip {
+                        text: Translation.tr("Toggle whether Camera opens as a centered floating window or tiled.")
+                    }
+                }
+
+                ColorsChip {
+                    readonly property bool hasShortcut: cameraCard.keys.length > 0
+                    symbol: "keyboard"
+                    label: hasShortcut ? Translation.tr("Shortcut") : Translation.tr("Set shortcut")
+                    chosen: hasShortcut
+                    colContent: cameraCard.colOnPlate
+                    colChosen: cameraCard.colStrong
+                    colOnChosen: cameraCard.colOnStrong
+                    onClicked: {
+                        HyprlandGui.openTab("shortcuts");
+                        GlobalStates.openSettingsPage("hyprland");
+                    }
+                    StyledToolTip {
+                        text: Translation.tr("Open Hyprland Shortcuts to enable or edit the Camera keybind.")
+                    }
+                }
+            }
+
+            AppCard {
                 id: fileManagerCard
                 width: shelf.cardWidth
                 height: shelf.cardHeight
                 accent: "primary"
                 symbol: "folder_open"
-                customLogoSource: `file://${overlaysConfigRoot.fmGeneratedLogoPath}?r=${overlaysConfigRoot.fmBrandingRev}`
+                customLogoSource: Config.appIconUrl("filemanager") || `file://${overlaysConfigRoot.fmGeneratedLogoPath}?r=${overlaysConfigRoot.fmBrandingRev}`
                 customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-filemanager.svg")}`
                 shape: MaterialShape.Shape.Sunny
                 title: Translation.tr("File Manager")
@@ -754,7 +820,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "tertiary"
                 symbol: "edit_note"
-                customLogoSource: `file://${overlaysConfigRoot.textEditorGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
+                customLogoSource: Config.appIconUrl("texteditor") || `file://${overlaysConfigRoot.textEditorGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
                 customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-texteditor.svg")}`
                 shape: MaterialShape.Shape.Cookie12Sided
                 title: Translation.tr("Text Editor")
@@ -881,6 +947,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "tertiary"
                 symbol: "ecg_heart"
+                customLogoSource: Config.appIconUrl("vitals")
                 shape: MaterialShape.Shape.Flower
                 title: Translation.tr("ii Vitals")
                 summary: (Config.options.iiTools?.vitals?.enable ?? false)
@@ -946,7 +1013,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "primary"
                 symbol: "calculate"
-                customLogoSource: `file://${overlaysConfigRoot.calculatorGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
+                customLogoSource: Config.appIconUrl("calculator") || `file://${overlaysConfigRoot.calculatorGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
                 customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-calculator.svg")}`
                 shape: MaterialShape.Shape.Cookie12Sided
                 title: Translation.tr("Calculator")
@@ -992,6 +1059,7 @@ Item {
                 height: shelf.cardHeight
                 accent: "primary"
                 symbol: "partly_cloudy_day"
+                customLogoSource: Config.appIconUrl("weather")
                 shape: MaterialShape.Shape.Cookie12Sided
                 title: Translation.tr("Weather")
                 summary: Translation.tr("Live conditions, 5-day 3-hour forecast, air quality and weather maps. Runs in its own process and frees all RAM on close.")
