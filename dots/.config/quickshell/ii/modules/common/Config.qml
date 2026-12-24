@@ -2152,6 +2152,7 @@ Singleton {
             "phone.webcam.resolution": ["640x480", "1280x720", "1920x1080"],
             "phone.webcam.rotateDegrees": [0, 90, 180, 270],
             "phone.webcam.connection": ["wifi", "usb"],
+            "iiTools.web.mode": ["local", "tailscale"],
             "phone.scrcpy.wireless.codec": ["auto", "h265", "h264"],
             "appearance.fakeScreenRounding": [0, 1, 2, 3, 4],
             "appearance.qrStyle": ["pixel", "blob", "classic"],
@@ -3254,6 +3255,23 @@ Singleton {
                 // Nothing flows until the app's own "Share with the PC" is on as well.
                 property JsonObject vitals: JsonObject {
                     property bool enable: false
+                }
+                // iPhone and iPad web app, over HTTPS on the home network with this PC's own
+                // certificate, or through Tailscale Serve.
+                property JsonObject web: JsonObject {
+                    property bool enable: false
+                    // Allow unlocking this PC from the web app by sending the PC's
+                    // password over the encrypted connection.
+                    property bool unlock: false
+                    // "local": https://<name>.local, same network, a certificate to install once.
+                    // "tailscale": the PC's tailnet address, from anywhere.
+                    property string mode: "local"
+                    // What this PC is called there; the app is tied to it once installed.
+                    property string name: ""
+                    // HTTPS in local mode; plain HTTP on the loopback behind Tailscale.
+                    property int port: 47211
+                    // The certificate guide (HTTP), up only while pairing in local mode.
+                    property int setupPort: 47212
                 }
             }
 
@@ -4696,6 +4714,7 @@ Singleton {
                         property real x: 200
                         property real y: 200
                         property int widgetSize: 100
+                        // Legacy: moved once to special-dates.json (services/SpecialDates).
                         property list<var> events: []
                     }
                     property JsonObject people_favorites: JsonObject {
@@ -6462,6 +6481,8 @@ Singleton {
                 // Notifications button: the pill's palette while something is unread.
                 property JsonObject notificationButton: JsonObject {
                     property string colorMode: "secondaryContainer"
+                    property bool recentIcons: false // Glyphs of the apps that notified last instead of the bell
+                    property int recentCount: 3
                 }
                 property JsonObject policies: JsonObject {
                     property string colorMode: "primary"
@@ -6555,6 +6576,11 @@ Singleton {
                         // Contact birthdays are a read-only projection; they
                         // never create or mutate khal events.
                         property bool enable: false
+                    }
+                    property JsonObject bedtimeBand: JsonObject {
+                        // The Calendar app shades wind-down and the night on
+                        // the timeline, on the evenings bedtime applies to.
+                        property bool enable: true
                     }
                     property JsonObject googleColors: JsonObject {
                         // Per-event colour exists only in the Google Calendar API
@@ -6823,6 +6849,8 @@ Singleton {
                 }
                 property string livePreviewAppId: ""
                 property int livePreviewSlots: 2
+                // The part of each app's window the dock shows: { appId, x, y, zoom }
+                property list<var> livePreviewFrames: []
                 property bool livePreviewPaintCursor: false
                 property string livePreviewCaptureMode: "visible"
                 property bool livePreviewFollowActiveWindow: true
@@ -6833,6 +6861,10 @@ Singleton {
                 property bool showTrashButton: false
                 property bool showNotificationBadges: true
                 property bool switchPresetsOnScroll: true
+                // Over an app with two or more windows, before presets get the scroll
+                property bool scrollCyclesWindows: true
+                // Icons come up one by one with the dock
+                property bool revealCascade: true
                 // Feedback on an icon: "none", "bounce", "hop", "pulse", "wiggle", "ripple"
                 property string launchAnimation: "bounce"
                 property string notificationAnimation: "bounce"
@@ -7220,6 +7252,14 @@ Singleton {
                 property JsonObject monitor: JsonObject {
                     property bool enable: false
                     property string name: "" // Name of the monitor to show notifications on, like "eDP-1". Find out with 'hyprctl monitors' command
+                }
+                property JsonObject importance: JsonObject {
+                    property bool enable: true
+                    property list<string> priorityApps: []
+                    property list<string> generalApps: []
+                    property list<string> silentApps: []
+                    property list<string> dndBypassApps: []
+                    property bool logClassification: false
                 }
             }
 
