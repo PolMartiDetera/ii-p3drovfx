@@ -129,9 +129,7 @@ Singleton {
     property string conflictCachePath: FileUtils.trimFileProtocol(`${Directories.cache}/conflict-killer`)
     property string notificationsPath: FileUtils.trimFileProtocol(`${Directories.cache}/notifications/notifications.json`)
     property string notificationsImportanceLogPath: FileUtils.trimFileProtocol(`${Directories.state}/user/notifications/importance.jsonl`)
-    property string lyricsPath: FileUtils.trimFileProtocol(`${Directories.cache}/lyrics/lyrics.json`)
     property string lyricsCacheDir: FileUtils.trimFileProtocol(`${Directories.cache}/lyrics`)
-    property string betterlyricsCachePath: FileUtils.trimFileProtocol(`${Directories.cache}/lyrics/betterlyrics.json`)
     // Hand-written .lrc keyed by track. Lives in state, not cache: it can't be
     // re-fetched from anywhere if it gets cleared.
     property string customLyricsPath: FileUtils.trimFileProtocol(`${Directories.state}/user/custom-lyrics.json`)
@@ -210,6 +208,12 @@ Singleton {
     property string localSendDownloadPath: FileUtils.trimFileProtocol(`${Directories.home}/Downloads/localsend`)
     // Widget extensions
     property string userWidgetsPath: FileUtils.trimFileProtocol(`${Directories.config}/quickshell/ii/user_widgets`)
+    // Shell extensions live outside the shell's own tree, so an update never touches them.
+    readonly property string genericData: StandardPaths.standardLocations(StandardPaths.GenericDataLocation)[0] || ""
+    property string extensionsPath: FileUtils.trimFileProtocol(`${Directories.genericData}/ii/extensions`)
+    property string extensionsRegistryPath: `${Directories.shellConfig}/extensions.json`
+    property string extensionsDiscoverCache: FileUtils.trimFileProtocol(`${Directories.cache}/ii-extensions/discover.json`)
+    property string extensionConfigsPath: `${Directories.shellConfig}/extensions`
     property string widgetExtensionsPath: `${Directories.shellConfig}/widget_extensions.json`
     property string widgetBackupsPath: FileUtils.trimFileProtocol(`${Directories.config}/quickshell/ii/user_widgets/.backups`)
     property string userProfileImagePath: FileUtils.trimFileProtocol(`${Directories.shellConfig}/profile.png`)
