@@ -48,7 +48,6 @@ Singleton {
     property string mediaModeRequestedAction: ""
     // Immersive Media Mode's player options sheet; a global flag so IPC can open it for testing.
     property bool mediaModeImmersiveOptionsOpen: false
-    property int widgetReStackTrigger: 0
 
     /// Every lock says where it came from, with the QML call stack: an unexpected lock is
     /// then traceable in the log (`qs log -c ii --log-times | grep -A12 "\[Lock\]"`).
@@ -568,6 +567,25 @@ Singleton {
             "ENTRY=\"$1\"; qs -p \"$ENTRY\" ipc call monitor quit >/dev/null 2>&1 || qs -c ii ipc call monitorApp open >/dev/null 2>&1",
             "--", entry
         ]);
+    }
+
+    /// Standalone ii tools (apps/iitools.qml): the phone in a window of its own. Runs in its own
+    /// qs -p process; what it shows comes from this shell through PhoneAppLink. `page` is home,
+    /// screen, camera, gallery, people or settings.
+    function openIiToolsApp(page = ""): void {
+        if (!(Config.options?.iiToolsApp?.enable ?? true))
+            return;
+        const floating = Config.options?.iiToolsApp?.openFloating ?? true;
+        Quickshell.execDetached([Quickshell.shellPath("scripts/iitools/launch.sh"), floating ? "--floating" : "--tiling", String(page ?? "")]);
+    }
+
+    function closeIiToolsApp(): void {
+        Quickshell.execDetached(["qs", "-p", Quickshell.shellPath("apps/iitools.qml"), "ipc", "call", "iitools", "quit"]);
+    }
+
+    function toggleIiToolsApp(): void {
+        if (Config.options?.iiToolsApp?.enable ?? true)
+            Quickshell.execDetached([Quickshell.shellPath("scripts/iitools/launch.sh"), "--toggle"]);
     }
 
     /// Standalone ii Weather app (apps/weather.qml). Runs in its own qs -p process so closing it
@@ -2125,7 +2143,7 @@ Singleton {
     readonly property string effectiveLeftMonitor: {
         if (!Config.ready)
             return "";
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "default":
             return activeLeftSidebarMonitor;
         case "inverted":
@@ -2142,7 +2160,7 @@ Singleton {
     readonly property string effectiveRightMonitor: {
         if (!Config.ready)
             return "";
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "default":
             return activeRightSidebarMonitor;
         case "inverted":
@@ -3229,6 +3247,42 @@ Singleton {
     }
 
     IpcHandler {
+        target: "iiToolsApp"
+
+        function open(): void {
+            root.openIiToolsApp("");
+        }
+
+        function openPage(page: string): void {
+            root.openIiToolsApp(page);
+        }
+
+        function close(): void {
+            root.closeIiToolsApp();
+        }
+
+        function quit(): void {
+            root.closeIiToolsApp();
+        }
+
+        function toggle(): void {
+            root.toggleIiToolsApp();
+        }
+    }
+
+    GlobalShortcut {
+        name: "iiToolsAppOpen"
+        description: "Opens the standalone ii tools app"
+        onPressed: root.openIiToolsApp("")
+    }
+
+    GlobalShortcut {
+        name: "iiToolsAppToggle"
+        description: "Toggles the standalone ii tools app"
+        onPressed: root.toggleIiToolsApp()
+    }
+
+    IpcHandler {
         target: "weatherApp"
 
         function open(): void {
@@ -3817,7 +3871,7 @@ Singleton {
     readonly property real leftSidebarTargetWidth: {
         if (!effectiveLeftOpen)
             return 0;
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "default":
             return policiesDetached ? 0 : policiesWidth;
         case "inverted":
@@ -3836,7 +3890,7 @@ Singleton {
     readonly property real rightSidebarTargetWidth: {
         if (!effectiveRightOpen)
             return 0;
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "default":
             return dashboardWidth;
         case "inverted":
@@ -3888,7 +3942,7 @@ Singleton {
     readonly property bool overviewDragging: gestureDragSurface === "overview"
     /// The same two sidebars by the screen edge they occupy, as Connect mode draws them.
     readonly property bool leftSidebarDragging: {
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "inverted":
             return dashboardDragging;
         case "left":
@@ -3900,7 +3954,7 @@ Singleton {
         }
     }
     readonly property bool rightSidebarDragging: {
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "inverted":
             return policiesDragging;
         case "left":
@@ -3977,7 +4031,7 @@ Singleton {
     readonly property real effectiveLeftParallaxProgress: {
         if (PanelFamily.nativeAppWindows)
             return 0;
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "inverted":
             return dashboardParallaxProgress;
         case "left":
@@ -3989,7 +4043,7 @@ Singleton {
         }
     }
     readonly property real effectiveRightParallaxProgress: {
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "inverted":
             return policiesParallaxProgress;
         case "left":
@@ -4216,7 +4270,7 @@ Singleton {
     readonly property bool effectiveLeftOpen: {
         if (PanelFamily.nativeAppWindows)
             return false;
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "default":
             return policiesPanelOpen;
         case "inverted":
@@ -4230,7 +4284,7 @@ Singleton {
         }
     }
     readonly property bool effectiveRightOpen: {
-        switch (Config.options.sidebar.position) {
+        switch (Config.sidebarPosition) {
         case "default":
             return dashboardPanelOpen;
         case "inverted":
@@ -4828,7 +4882,7 @@ Singleton {
             if (root.activeLeftSidebarMonitor === "") {
                 root.activeLeftSidebarMonitor = Hyprland.focusedMonitor?.name ?? "";
             }
-            if (Config.options.sidebar.position == "right" || Config.options.sidebar.position == "left") {
+            if (Config.sidebarPosition == "right" || Config.sidebarPosition == "left") {
                 root.dashboardPanelOpen = false;
             }
         }
@@ -4851,7 +4905,7 @@ Singleton {
             }
             Notifications.timeoutAll();
             Notifications.markAllRead();
-            if (Config.options.sidebar.position == "right" || Config.options.sidebar.position == "left") {
+            if (Config.sidebarPosition == "right" || Config.sidebarPosition == "left") {
                 root.policiesPanelOpen = false;
             }
         }

@@ -82,8 +82,9 @@ UtilityTile {
             + (tile.showClock ? tile.clockWidth : 0) + Math.max(0, count - 1) * tile.gap;
     }
 
-    // The click is the dashboard's: hovering the tile has no panel to prepare.
-    warmsPanel: false
+    // Warm the tray popup whenever the tray button is shown, so clicking it
+    // opens on an already-mapped surface instead of hitting Hyprland's fadePopups.
+    warmsPanel: tile.showTray
     panelTitle: Translation.tr("System tray")
     panelSubtitle: tile.trayItems.length === 1 ? Translation.tr("1 app") : Translation.tr("%1 apps").arg(tile.trayItems.length)
     panelSymbol: "apps"
@@ -102,6 +103,7 @@ UtilityTile {
     }
 
     DashboardIconDriver {
+        live: tile.live
         wifiIcon: wifi
         ethernetIcon: ethernet
         hotspotIcon: hotspot
@@ -183,6 +185,7 @@ UtilityTile {
                 height: tile.iconSize
                 EthernetIcon {
                     id: ethernet
+                    live: tile.live
                     visible: driver.shownNetworkKind === "ethernet"
                     iconSize: tile.iconSize
                     color: tile.contentColor
@@ -197,6 +200,7 @@ UtilityTile {
                 }
                 WifiIcon {
                     id: wifi
+                    live: tile.live
                     visible: driver.shownNetworkKind === "wifi"
                     iconSize: tile.iconSize
                     color: tile.contentColor
@@ -211,6 +215,7 @@ UtilityTile {
 
             BluetoothIcon {
                 id: bluetooth
+                live: tile.live
                 visible: tile.showBluetooth
                 iconSize: tile.iconSize
                 color: tile.contentColor
@@ -274,6 +279,7 @@ UtilityTile {
                 active: tile.showAlarm
                 visible: active
                 sourceComponent: AlarmIcon {
+                    live: tile.live
                     iconSize: tile.iconSize
                     color: tile.contentColor
                     scheduled: driver.alarmCount > 0

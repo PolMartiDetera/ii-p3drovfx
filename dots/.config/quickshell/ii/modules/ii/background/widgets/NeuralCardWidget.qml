@@ -14,7 +14,7 @@ ExpressiveCardWidget {
 
     readonly property bool useSchemeBackground: root.options?.useSchemeBackground ?? false
     readonly property bool standard: WidgetColorScheme.currentScheme === "default" && !root.useSchemeBackground
-    readonly property color colText: root.standard ? Appearance.colors.colOnSurface : WidgetColorScheme.textColorOnBg
+    colText: root.standard ? Appearance.colors.colOnSurface : WidgetColorScheme.textColorOnBg
     readonly property color colAccent: WidgetColorScheme.accentColor
     // Not WidgetColorScheme.onAccentColor: QML reads that name as a signal
     // handler and never runs its binding.
@@ -36,14 +36,15 @@ ExpressiveCardWidget {
 
     StyledRectangularShadow {
         target: neuralCard
-        visible: Config.options.background.widgets.enableShadows ?? true
+        visible: (Config.options.background.widgets.enableShadows ?? true) && neuralCard.colSurface.a >= 0.99
         opacity: neuralCard.colSurface.a
     }
 
     NeuralCard {
         id: neuralCard
         anchors.fill: parent
-        colSurface: WidgetColorScheme.tintBackground(!root.standard ? WidgetColorScheme.cardBgColor
+        colSurface: root.options?.showBackground === false ? "transparent"
+            : WidgetColorScheme.tintBackground(!root.standard ? WidgetColorScheme.cardBgColor
             : Appearance.m3colors.darkmode
                 ? ColorUtils.mix(Appearance.m3colors.m3surfaceContainerLow, root.colAccent, 0.90)
                 : ColorUtils.mix(Appearance.m3colors.m3surfaceContainerLowest, root.colAccent, 0.94))

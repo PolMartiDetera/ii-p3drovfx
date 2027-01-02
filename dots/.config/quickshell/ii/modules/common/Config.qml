@@ -1,5 +1,6 @@
 pragma Singleton
 pragma ComponentBehavior: Bound
+import "functions/InterfaceDirection.js" as Direction
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -12,6 +13,15 @@ Singleton {
     id: root
     property string filePath: Directories.shellConfigPath
     property alias options: configOptionsJsonAdapter
+    readonly property bool neuralLockLayout: root.options.lock.layout === "neural"
+    readonly property string interfaceLocale: options.language.ui === "auto" ? Qt.locale().name : options.language.ui
+    readonly property bool interfaceRtl: Direction.resolve(options.language.direction, Direction.isArabic(interfaceLocale))
+    readonly property bool barRtl: Direction.resolve(options.bar.direction, interfaceRtl)
+    readonly property bool dockRtl: Direction.resolve(options.dock.direction, interfaceRtl)
+    readonly property string sidebarPosition: Direction.sidebar(options.sidebar.position, interfaceRtl)
+    function menuLabel(value) {
+        return Direction.menuLabel(value, interfaceRtl);
+    }
     property bool ready: false
     onReadyChanged: if (ready && Quickshell.env("II_BOOT_TRACE") === "1") console.info("II_BOOT config ready")
     property int readWriteDelay: 75 // milliseconds
@@ -951,6 +961,35 @@ Singleton {
         GlobalStates.editHistoryEndBatch();
     }
 
+    // Settings changes the default and every copy. The canvas menu can
+    // instead change just the selected copy when several share one face.
+    function setNeuralDashboardLayout(widgetId, layout, instanceId = "") {
+        const options = root.options.background.widgets[widgetId];
+        if (!widgetId.startsWith("neural_dashboard_") || !options || !["1x1", "2x1", "1x2"].includes(layout))
+            return;
+        if (instanceId && root.countWidgetInstances(widgetId) > 1) {
+            root._editWidgetEntry(instanceId, entry => {
+                if (entry.widgetId === widgetId)
+                    entry.neuralLayout = layout;
+            });
+            return;
+        }
+        const previous = options.layout;
+        const list = root.options.background.activeWidgets;
+        const overrides = list.filter(entry => entry.widgetId === widgetId && entry.neuralLayout);
+        GlobalStates.editHistoryBeginBatch();
+        if (previous !== layout) {
+            options.layout = layout;
+            GlobalStates.editHistoryPush({
+                undo: () => { options.layout = previous; },
+                redo: () => { options.layout = layout; }
+            });
+        }
+        for (const copy of overrides)
+            root._editWidgetEntry(copy.id, entry => { delete entry.neuralLayout; });
+        GlobalStates.editHistoryEndBatch();
+    }
+
     // A widget instance id that nothing else holds. `Date.now()` alone is not
     // one: two widgets added inside the same millisecond - a batch, or a
     // double click on a catalogue row, both of which are ordinary now that a
@@ -1222,7 +1261,7 @@ Singleton {
     //
     // Bump `currentConfigVersion` and add a matching block to `migrateRaw()`
     // whenever an existing key changes type or meaning.
-    readonly property int currentConfigVersion: 36
+    readonly property int currentConfigVersion: 38
     // Defaults have to be captured before the file lands, because deserializing
     // is what destroys them. FileView loads asynchronously, so at component
     // completion the adapter still holds nothing but the QML defaults.
@@ -2048,6 +2087,55 @@ Singleton {
             }
         }
 
+        // v36 -> v37: the three desktop shapes now share one catalogue entry.
+        // Prefer the shape actually on the canvas over unused default sections.
+        // Keep instance ids, monitor forks, pins and lock placements intact.
+        if (from < 37 && raw.background && typeof raw.background === "object" && !Array.isArray(raw.background)) {
+            const bg = raw.background;
+            const oldId = /^(neural_dashboard_(?:clock|media|weather|timer|pomodoro|resources|sports|calendar|countdown))_(1x1|2x1|1x2)$/;
+            const widgets = bg.widgets && typeof bg.widgets === "object" && !Array.isArray(bg.widgets) ? bg.widgets : {};
+            const chosen = new Set();
+            const adopt = (id, match) => {
+                const key = match[1];
+                const saved = widgets[id];
+                widgets[key] = Object.assign({}, saved && typeof saved === "object" ? saved : {}, { layout: match[2] });
+                chosen.add(key);
+            };
+            for (const entry of Array.isArray(bg.activeWidgets) ? bg.activeWidgets : []) {
+                const match = oldId.exec(entry?.widgetId);
+                if (!match)
+                    continue;
+                const key = match[1];
+                if (!chosen.has(key))
+                    adopt(entry.widgetId, match);
+                else if (widgets[key].layout !== match[2])
+                    entry.neuralLayout = match[2];
+                entry.widgetId = key;
+            }
+            for (const id of Object.keys(widgets)) {
+                const match = oldId.exec(id);
+                if (!match)
+                    continue;
+                const saved = widgets[id];
+                const customized = saved?.showBackground === false || (saved?.widgetSize ?? 100) !== 100;
+                if (!chosen.has(match[1]) && customized)
+                    adopt(id, match);
+                delete widgets[id];
+            }
+            if (chosen.size)
+                bg.widgets = widgets;
+            const center = oldId.exec(raw.lock?.centerWidget);
+            if (center)
+                raw.lock.centerWidget = center[1];
+        }
+
+        // v37 -> v38: the Android-style OSD became the Pixel's 374 px pill. 500 was the old
+        // default, written to every config; any other height was chosen and stays.
+        if (from < 38 && raw.osd?.height === 500) {
+            raw.osd.height = 374;
+            console.log("[Config] Migrated osd.height 500 -> 374");
+        }
+
         raw.configVersion = root.currentConfigVersion;
         console.log(`[Config] Migrated config schema ${from} -> ${root.currentConfigVersion}`);
         return true;
@@ -2186,6 +2274,7 @@ Singleton {
             "bar.mediaPlayer.popupStyle": ["default", "expressive", "android"],
             "cheatsheet.aminoAcidScheme": ["five", "seven", "four"],
             "userProfile.imageStyle": ["initial", "expressive", "custom"],
+            "lock.layout": ["classic", "neural"],
             "lock.centerAlignment": ["vertical", "horizontal"],
             "lock.touchKeyboard.show": ["auto", "always", "never"],
             "lock.zoomAnimation.style": ["default", "gnome", "material-shape"],
@@ -2205,7 +2294,10 @@ Singleton {
             // so a fixed list here would reject a layout added later. An unknown one already
             // falls back to the keyboard's default.
             "osk.style": ["deck", "classic"],
-            "sidebar.position": ["default", "inverted", "left", "right"],
+            "language.direction": ["auto", "ltr", "rtl"],
+            "bar.direction": ["auto", "ltr", "rtl"],
+            "dock.direction": ["auto", "ltr", "rtl"],
+            "sidebar.position": ["default", "standard", "inverted", "left", "right"],
             "sidebar.sidebarStyle": ["default", "connect"],
             "sidebar.dashboardHeader.profileImageType": ["user_profile", "distro", "none"],
             "sidebar.dashboardHeader.textMode": ["username", "uptime", "none", "custom"],
@@ -3135,6 +3227,11 @@ Singleton {
                 // The PC's wallpaper as the phone's home and lock wallpaper, for a phone that
                 // turned "Use the PC's wallpaper" on (a 3840 px JPEG, once per image).
                 property JsonObject wallSync: JsonObject {
+                    property bool enable: true
+                }
+                // The phone's own wallpaper wherever the shell draws the phone, for a phone that
+                // turned "Show my wallpaper on the PC" on.
+                property JsonObject phoneWall: JsonObject {
                     property bool enable: true
                 }
                 // The desktop wallpaper behind the phone's PC card (a 1080 px JPEG, once per image).
@@ -5390,6 +5487,171 @@ Singleton {
                         property real y: 120
                         property int widgetSize: 100
                     }
+                    property JsonObject neural_clock_orbit: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                        property bool useSchemeBackground: false
+                    }
+                    property JsonObject neural_clock_horizon: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                        property bool useSchemeBackground: false
+                    }
+                    property JsonObject neural_date_year: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                        property bool useSchemeBackground: false
+                    }
+                    property JsonObject neural_calendar_month: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                        property bool useSchemeBackground: false
+                    }
+                    property JsonObject neural_devices_levels: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                        property bool useSchemeBackground: false
+                    }
+                    property JsonObject neural_bluetooth_wave: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                        property bool useSchemeBackground: false
+                    }
+                    property JsonObject neural_water_tide: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                        property bool useSchemeBackground: false
+                    }
+                    property JsonObject neural_water_petals: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                        property bool useSchemeBackground: false
+                    }
+                    property JsonObject neural_search: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                        property bool useSchemeBackground: false
+                        property string shortcut1: "clipboard"
+                        property string shortcut2: "files"
+                        property string shortcut3: "ai_chat"
+                    }
+                    property JsonObject neural_dashboard_clock: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property string layout: "1x1"
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                    }
+                    property JsonObject neural_dashboard_media: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property string layout: "1x1"
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                    }
+                    property JsonObject neural_dashboard_weather: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property string layout: "1x1"
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                    }
+                    property JsonObject neural_dashboard_timer: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property string layout: "1x1"
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                    }
+                    property JsonObject neural_dashboard_pomodoro: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property string layout: "1x1"
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                    }
+                    property JsonObject neural_dashboard_resources: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property string layout: "1x1"
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                    }
+                    property JsonObject neural_dashboard_sports: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property string layout: "1x1"
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                    }
+                    property JsonObject neural_dashboard_calendar: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property string layout: "1x1"
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                    }
+                    property JsonObject neural_dashboard_countdown: JsonObject {
+                        property bool enable: false
+                        property string placementStrategy: "free"
+                        property real x: 200
+                        property real y: 200
+                        property string layout: "1x1"
+                        property int widgetSize: 100
+                        property bool showBackground: true
+                    }
                     property JsonObject water_reminder: JsonObject {
                         property bool enable: false
                         property string placementStrategy: "free"
@@ -5513,7 +5775,7 @@ Singleton {
                 // parallax and the overview zoom apply to it).
                 property string videoBackend: "mpvpaper"
                 // Shell backend only: also pause while any window is open on the
-                // active workspace. Fullscreen/maximized windows always pause it.
+                // active workspace. Fullscreen windows always pause it.
                 property bool videoPauseWhenWindowsOpen: false
                 // Shell backend only: freeze the frame while the lock screen is up.
                 property bool videoPauseOnLock: true
@@ -6033,6 +6295,7 @@ Singleton {
                     }
                 }
 
+                property string direction: "auto"
                 property bool bottom: false // Instead of top
                 property int cornerStyle: 0 // 0: Hug | 1: Float | 2: Plain rectangle
                 property bool floatStyleShadow: true // Show shadow behind bar when cornerStyle == 1 (Float)
@@ -6295,6 +6558,7 @@ Singleton {
                     property bool showSystem: false
                     property bool exposedOnly: false
                     property bool notifyNewExposed: false
+                    property bool warnOnOpenWifi: false
                     property bool hideWhenEmpty: false
                     property int minPort: 1
                     // Stop below the kernel's ephemeral range (32768+). Those are
@@ -6576,6 +6840,9 @@ Singleton {
                     property bool compactPopups: false
                     property real popupScaleMultiplier: 1.0
                     property int closeDelay: 50
+                    // How bar popups open and close: "seamless", "bounce" or "morph" (over the widget).
+                    // The styles are in modules/ii/bar/shared/popupMotion/PopupMotionStyles.js
+                    property string popupMotion: "seamless"
                     property bool enableColorPickerPopup: true
                     property bool enableBluetoothConnectionPopup: true
                     property bool enableDisplayModesPopup: true
@@ -6847,6 +7114,7 @@ Singleton {
                 // empty or disconnected, falls back to Quickshell.screens[0].
                 property bool onlyShowOnSingleMonitor: true
                 property string monitor: ""
+                property string direction: "auto"
                 // Nothing in the dock can be dragged to a new place (items,
                 // islands, groups made by dropping).
                 property bool lockReorder: false
@@ -7282,6 +7550,7 @@ Singleton {
             }
 
             property JsonObject language: JsonObject {
+                property string direction: "auto"
                 property string ui: "en_US" // UI language. "auto" for system locale, or specific language code like "zh_CN", "en_US"
                 property string aiModel: "gemini-3.8-flash" // Model for "Translate with AI": gemini-* (API key) or claude-* (claude CLI, Claude plan)
                 property JsonObject translator: JsonObject {
@@ -7359,6 +7628,7 @@ Singleton {
             }
 
             property JsonObject lock: JsonObject {
+                property string layout: "classic" // classic | neural, independent of wallpaper effects and AOD
                 property bool useHyprlock: false
                 property bool launchOnStartup: false
                 property JsonObject blur: JsonObject {
@@ -7498,7 +7768,7 @@ Singleton {
                 property bool enable: true
                 property string style: "default"
                 property string position: "right"
-                property int height: 500
+                property int height: 374
                 property int timeout: 3000
                 property bool showValues: true
                 property bool hideWhenFullscreen: true
@@ -7717,6 +7987,7 @@ Singleton {
                 property string calculator: ""
                 property string programs: ""
                 property string monitor: ""
+                property string iitools: ""
             }
 
             property JsonObject fileManagerApp: JsonObject {
@@ -7835,6 +8106,12 @@ Singleton {
                 property bool enable: true
                 property bool openFloating: true
                 property bool history: true
+            }
+
+            // Standalone ii tools (apps/iitools.qml): the phone in a window of its own.
+            property JsonObject iiToolsApp: JsonObject {
+                property bool enable: true
+                property bool openFloating: true
             }
 
             // Standalone ii Calculator (apps/calculator.qml).
@@ -9059,7 +9336,7 @@ Singleton {
                     property string greetingSubtextMode: "uptime"  // "uptime", "custom", "none"
                     property string customText: ""
                 }
-                property string position: "default"
+                property string position: "default" // default follows direction, standard fixes Policies on the left
                 property string sidebarStyle: "default" // "default" | "connect"
                 // How the dashboard opens in the Default shell mode: the full-height sidebar,
                 // or the control center, a floating card that drops from the bar next to the

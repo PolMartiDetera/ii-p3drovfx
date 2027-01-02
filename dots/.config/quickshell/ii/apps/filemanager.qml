@@ -85,8 +85,10 @@ ApplicationWindow {
     onActiveChanged: {
         TransferService.windowFocused = root.active;
         FileManagerService.phoneShareWatch = root.active;
-        if (root.active)
+        if (root.active) {
             FileManagerService.loadIiLinkPhones();
+            store.refreshClip();
+        }
     }
 
     Connections {
@@ -123,7 +125,14 @@ ApplicationWindow {
             return false;
         return (item instanceof TextInput) || (item instanceof TextArea);
     }
-    readonly property bool fileShortcutsEnabled: !root.textFieldFocused && !store.activeRenameInput
+    readonly property bool fileShortcutsEnabled: !root.textFieldFocused && !(store.activeRenameInput && store.activePane?.renaming)
+
+    // A menu or a sheet that closes takes the focus away with it: give it back to the folder.
+    onActiveFocusItemChanged: if (!root.activeFocusItem) Qt.callLater(root.focusFolder)
+    function focusFolder(): void {
+        if (!root.activeFocusItem && !contextMenu.compactOpen)
+            panesHost.activeFolderView()?.forceActiveFocus();
+    }
 
     FileManagerStore {
         id: store
@@ -338,6 +347,25 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+-"; enabled: root.fileShortcutsEnabled; onActivated: store.adjustTileSize(-24) }
     Shortcut { sequence: "Ctrl+0"; enabled: root.fileShortcutsEnabled; onActivated: store.adjustTileSize(0) }
 
+    // The clipboard and the selection, here and not only in the folder's own keys: those need the
+    // folder to hold the focus, which a click on the toolbar, the sidebar or a menu takes away.
+    // Two sequences of one Shortcut would be ambiguous with the folder's; these come first.
+    component FileKey: Shortcut {
+        id: fileKey
+        signal used(view: var, sel: var)
+        enabled: root.fileShortcutsEnabled && !store.batchRenameOpen && !store.openWithOpen && !contextMenu.compactOpen
+        onActivated: {
+            const view = panesHost.activeFolderView();
+            if (view)
+                fileKey.used(view, store.activePane?.sel ?? []);
+        }
+    }
+    FileKey { sequence: "Ctrl+C"; onUsed: (view, sel) => store.setClip(sel, "copy") }
+    FileKey { sequence: "Ctrl+X"; onUsed: (view, sel) => { if (!view.isTrash) store.setClip(sel, "cut"); } }
+    FileKey { sequence: "Ctrl+V"; onUsed: view => { if (view.canWrite) view.pasteHere(""); } }
+    FileKey { sequence: "Ctrl+A"; onUsed: view => view.selectAll() }
+    FileKey { sequence: "Ctrl+Shift+N"; onUsed: view => { if (view.canWrite) view.createNewFolder(); } }
+
     // Reversible file operations. Gated while a text field owns focus.
     Shortcut {
         sequence: "Ctrl+Z"
@@ -380,9 +408,20 @@ ApplicationWindow {
         }
     }
 
+    // Small-monitor readability boost: when ScreenFitScale zooms the app down on compact displays,
+    // compensate the left rail and right details panel so their dense text and controls stay legible
+    // alongside the larger center content, while letting the user tune both scales in Settings.
+    readonly property real autoSidebarBoost: fitScale.autoScale < 0.999
+        ? Math.min(1.22, 1.0 / Math.sqrt(Math.max(0.5, fitScale.autoScale)))
+        : 1.0
+    readonly property real effectiveSidebarScale: Math.max(0.75, Math.min(1.5, root.autoSidebarBoost * store.sidebarScale))
+
     ScreenFitScale {
+        id: fitScale
         anchors.fill: parent
         screen: root.screen
+        minimumScale: 0.78
+        userScale: store.uiScale
 
         Item {
             id: windowSurface
@@ -397,17 +436,18 @@ ApplicationWindow {
                 const ctrl = (event.modifiers & Qt.ControlModifier) !== 0;
                 const alt = (event.modifiers & Qt.AltModifier) !== 0;
                 const meta = (event.modifiers & Qt.MetaModifier) !== 0;
-                if (ctrl || alt || meta)
-                    return;
-                if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace
-                        || event.key === Qt.Key_Escape || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                    return;
-                const code = (event.text && event.text.length === 1) ? event.text.charCodeAt(0) : 0;
-                if (code <= 32 || code === 127)
+                if (alt || meta)
                     return;
                 const fv = panesHost.activeFolderView();
                 if (!fv)
                     return;
+                const code = (event.text && event.text.length === 1) ? event.text.charCodeAt(0) : 0;
+                if (ctrl || code <= 32 || code === 127) {
+                    // Arrows, Enter, F2, Escape: for the folder, when what has the focus did not want them.
+                    if (!fv.activeFocus)
+                        fv.handleKey(event);
+                    return;
+                }
                 if (store.searchOnType) {
                     toolbar.focusSearchWithText(event.text);
                 } else {
@@ -430,7 +470,9 @@ ApplicationWindow {
                     store: store
                     menuHost: contextMenu
                     dragSurface: windowSurface
+                    sidebarScale: root.effectiveSidebarScale
                     forceCollapsed: windowSurface.width < 1100 && !store.sideEdit
+                    onPasteRequested: panesHost.activeFolderView()?.pasteHere("")
                 }
 
                 // ── Main content column ─────────────────────────────────
@@ -529,7 +571,7 @@ ApplicationWindow {
                             // A sheet restored open at window start holds its width from the first frame;
                             // any later one is loaded at 0 and slides in.
                             property bool slideIn: false
-                            Layout.preferredWidth: item ? item.Layout.preferredWidth : (wantOpen && !slideIn ? FileManagerStyle.detailsWidthNormal : 0)
+                            Layout.preferredWidth: item ? item.Layout.preferredWidth : (wantOpen && !slideIn ? Math.round(FileManagerStyle.detailsWidthNormal * root.effectiveSidebarScale) : 0)
                             Layout.leftMargin: item ? item.Layout.leftMargin : (wantOpen && !slideIn ? FileManagerStyle.paneGap : 0)
                             // Not a binding on `item`: deactivating destroys the item, which re-ran
                             // such a binding while `active` was being written (a binding loop).
@@ -538,7 +580,11 @@ ApplicationWindow {
                             visible: active
                             onActiveChanged: {
                                 if (active) {
-                                    setSource(Qt.resolvedUrl("./filemanager/details/DetailsPanel.qml"), { store: root.fmStore, slideIn: slideIn });
+                                    setSource(Qt.resolvedUrl("./filemanager/details/DetailsPanel.qml"), {
+                                        store: root.fmStore,
+                                        slideIn: slideIn,
+                                        sidebarScale: root.effectiveSidebarScale
+                                    });
                                 } else {
                                     source = "";
                                     // Saved prefs can close the sheet before its first load.
@@ -554,8 +600,17 @@ ApplicationWindow {
                                 if (active && !item)
                                     Qt.callLater(() => {
                                         if (detailsPanelLoader.active && !detailsPanelLoader.item)
-                                            detailsPanelLoader.setSource(Qt.resolvedUrl("./filemanager/details/DetailsPanel.qml"), { store: root.fmStore });
+                                            detailsPanelLoader.setSource(Qt.resolvedUrl("./filemanager/details/DetailsPanel.qml"), {
+                                                store: root.fmStore,
+                                                sidebarScale: root.effectiveSidebarScale
+                                            });
                                     });
+                            }
+                            Binding {
+                                target: detailsPanelLoader.item
+                                property: "sidebarScale"
+                                value: root.effectiveSidebarScale
+                                when: detailsPanelLoader.item !== null
                             }
                             Connections {
                                 target: detailsPanelLoader.item
@@ -859,6 +914,12 @@ ApplicationWindow {
             }
 
             M3ESnackbar {
+                // Above the bar of actions of the selection, which sits in the same place.
+                anchors.bottomMargin: (store.activeTab?.panes ?? []).some(p => (p.sel?.length ?? 0) > 0) ? 88 : 24
+                Behavior on anchors.bottomMargin {
+                    enabled: !FileManagerStyle.reducedMotion
+                    animation: FileManagerStyle.motionDefault.numberAnimation.createObject(this)
+                }
                 toast: store.toast
                 onDismissed: store.dismissToast()
             }

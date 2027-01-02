@@ -555,10 +555,11 @@ Item {
 
         sourceComponent: EditWidgetConfigPanel {
             id: configPanel
+            instanceId: root.instanceId
             widgetId: root.instance ? root.instance.widgetId : ""
             maxWidth: root.configWidth
             maxHeight: root.configMaxHeight
-            onDismissRequested: root.configOpen = false
+            onDismissRequested: Qt.callLater(() => { if (root) root.configOpen = false; })
 
             transformOrigin: root.configOnLeft ? Item.TopRight : Item.TopLeft
             scale: 0.9

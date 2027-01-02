@@ -323,7 +323,10 @@ PopupWindow {
 
     visible: (everShown || active) && (compactMode || _parentShown)
     color: "transparent"
-    readonly property Region cardRegion: Region { item: popupBackground }
+    // Taken from a stand-in at the card's resting rect, not the card: the
+    // region is measured through the open motion's scale and slide and not
+    // re-measured after, which left the header (and its close button) outside.
+    readonly property Region cardRegion: Region { item: cardHitArea }
     readonly property Region noRegion: Region {}
     mask: active ? cardRegion : noRegion
 
@@ -474,6 +477,14 @@ PopupWindow {
         ? dockRoot.maxWindowPreviewHeight + (isVertical ? 0 : dockRoot.windowControlsHeight) + _extra + 5
         : isVertical ? dockWindow?.height ?? 0 : dockRoot.maxWindowPreviewHeight + dockRoot.windowControlsHeight + _extra + 5 + _lensRoom
 
+    Item {
+        id: cardHitArea
+        x: popupBackground.x
+        y: popupBackground.y
+        width: popupBackground.width
+        height: popupBackground.height
+    }
+
     StyledRectangularShadow {
         target: popupBackground
         opacity: popupBackground.opacity
@@ -612,6 +623,23 @@ PopupWindow {
         columnSpacing: 6
         rowSpacing: 6
 
+        // Not `live`: a live view asks for its next frame as soon as it draws
+        // one, and drawing it makes the compositor produce that next frame, so
+        // the preview of a still window repainted at the panel's full rate for
+        // as long as it was open. Hyprland answers a capture only when the
+        // screen changes; a pause between two requests breaks the loop, and a
+        // still window then costs nothing. Moving content shows at 30 fps.
+        Timer {
+            id: captureTimer
+            interval: 33
+            repeat: true
+            running: previewPopup.show && page.isFront && page.app !== null
+            onTriggered: {
+                for (let i = 0; i < windowRepeater.count; i++)
+                    windowRepeater.itemAt(i)?.view.captureFrame();
+            }
+        }
+
         Repeater {
             id: windowRepeater
             model: ScriptModel { values: page.windows }
@@ -620,6 +648,7 @@ PopupWindow {
             delegate: RippleButton {
                 id: windowButton
                 required property var modelData
+                readonly property alias view: screencopyView
                 readonly property bool frameReady: screencopyView.hasContent
                 onFrameReadyChanged: page.updateReady()
                 padding: 0
@@ -685,7 +714,7 @@ PopupWindow {
                             id: screencopyView
                             anchors.centerIn: parent
                             captureSource: previewPopup.active ? windowButton.modelData : null
-                            live: true
+                            live: false // paced by captureTimer
                             paintCursor: true
                             // Fits the frame inside the slot; it is the
                             // display size, not the capture size.

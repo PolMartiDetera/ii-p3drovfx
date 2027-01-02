@@ -149,16 +149,25 @@ check_and_prompt_upscale() {
     min_width_desired="$(hyprctl monitors -j | jq '([.[].width] | max)' | xargs)" # max monitor width
     min_height_desired="$(hyprctl monitors -j | jq '([.[].height] | max)' | xargs)" # max monitor height
 
-    if command -v identify &>/dev/null && [ -f "$img" ]; then
-        local img_width img_height
+    if [ -f "$img" ]; then
+        local img_width="" img_height=""
         if is_video "$img"; then # Not check resolution for videos, just let em pass
             img_width=$min_width_desired
             img_height=$min_height_desired
         else
-            img_width=$(identify -format "%w" "$img" 2>/dev/null)
-            img_height=$(identify -format "%h" "$img" 2>/dev/null)
+            if command -v identify &>/dev/null; then
+                img_width=$(identify -ping -format "%w" "$img" 2>/dev/null)
+                img_height=$(identify -ping -format "%h" "$img" 2>/dev/null)
+            fi
+            if [[ ! "$img_width" =~ ^[0-9]+$ || ! "$img_height" =~ ^[0-9]+$ ]] && command -v ffprobe &>/dev/null; then
+                read -r img_width img_height < <(
+                    ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
+                        -of default=noprint_wrappers=1:nokey=1 "$img" 2>/dev/null | tr '\n' ' '
+                )
+            fi
         fi
-        if [[ "$img_width" -lt "$min_width_desired" || "$img_height" -lt "$min_height_desired" ]]; then
+        if [[ "$img_width" =~ ^[0-9]+$ && "$img_height" =~ ^[0-9]+$ && "$img_width" -gt 0 && "$img_height" -gt 0 ]] \
+            && [[ "$img_width" -lt "$min_width_desired" || "$img_height" -lt "$min_height_desired" ]]; then
             action=$(notify-send "Upscale?" \
                 "Image resolution (${img_width}x${img_height}) is lower than screen resolution (${min_width_desired}x${min_height_desired})" \
                 -A "upscale=Upscale" \
@@ -266,7 +275,7 @@ video_frame_time() {
 # The time is part of the file name, so a new choice is a new path and every
 # Image showing the old poster reloads instead of serving its cache.
 extract_video_frame() {
-    local video="$1" seconds name out
+    local video="$1" seconds name out tmp
     seconds="$(video_frame_time "$video")"
     [[ "$seconds" =~ ^[0-9]+(\.[0-9]+)?$ ]] || seconds=0
     name="$(basename "$video")"
@@ -275,12 +284,19 @@ extract_video_frame() {
     else
         out="$THUMBNAIL_DIR/$name@${seconds}s.jpg"
     fi
-    rm -f "$out"
-    ffmpeg -y -ss "$seconds" -i "$video" -frames:v 1 "$out" 2>/dev/null
+    # Moved into place whole: the shell may be reading the old poster right now.
+    tmp="$THUMBNAIL_DIR/.frame-$$.jpg"
+    rm -f "$tmp"
+    ffmpeg -y -ss "$seconds" -i "$video" -frames:v 1 "$tmp" 2>/dev/null
     # Past the end of the video ffmpeg writes nothing: use the first frame.
-    if [[ ! -s "$out" && "$seconds" != "0" ]]; then
+    if [[ ! -s "$tmp" && "$seconds" != "0" ]]; then
         out="$THUMBNAIL_DIR/$name.jpg"
-        ffmpeg -y -i "$video" -frames:v 1 "$out" 2>/dev/null
+        ffmpeg -y -i "$video" -frames:v 1 "$tmp" 2>/dev/null
+    fi
+    if [[ -s "$tmp" ]]; then
+        mv -f "$tmp" "$out"
+    else
+        rm -f "$tmp" "$out"
     fi
     echo "$out"
 }

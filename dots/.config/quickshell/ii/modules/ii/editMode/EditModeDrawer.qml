@@ -262,7 +262,25 @@ Item {
         && GlobalStates.editDrawerDropScreen === root.screenName
 
     // ── Catalogues ───────────────────────────────────────────────────────────
+    property bool _destroying: false
+    Component.onDestruction: root._destroying = true
     readonly property var activeWidgets: Config.options.background.activeWidgets ?? []
+    // Precomputed once per activeWidgets/lockTab change so catalogue cards and
+    // category rows do O(1) map reads instead of invoking VME methods during
+    // teardown or scanning all widgets per card.
+    readonly property var widgetCountsById: {
+        const counts = {};
+        if (root._destroying)
+            return counts;
+        for (const entry of root.activeWidgets) {
+            if (!entry || !entry.widgetId)
+                continue;
+            if (root.lockTab && (entry.lockBehavior || "hide") === "hide")
+                continue;
+            counts[entry.widgetId] = (counts[entry.widgetId] ?? 0) + 1;
+        }
+        return counts;
+    }
     readonly property var usedBarIds: {
         if (root.section !== "bar")
             return [];
@@ -297,15 +315,9 @@ Item {
     // A count rather than a boolean because a widget can be placed more than
     // once, which is also why the rows carry a number instead of a checkmark.
     function widgetCount(widgetId) {
-        let count = 0;
-        for (const entry of root.activeWidgets) {
-            if (!entry || entry.widgetId !== widgetId)
-                continue;
-            if (root.lockTab && (entry.lockBehavior || "hide") === "hide")
-                continue;
-            count++;
-        }
-        return count;
+        if (root._destroying || !widgetId)
+            return 0;
+        return root.widgetCountsById[widgetId] ?? 0;
     }
 
     // The catalogue's categories, named and ordered as Settings names and
@@ -365,12 +377,25 @@ Item {
     // How many KINDS in this category are placed, not how many copies: the
     // header reads "3/20", which is about the catalogue, and a copy count
     // there could exceed the number of rows below it.
+    readonly property var widgetGroupAddedByKey: {
+        const out = {};
+        if (root._destroying)
+            return out;
+        const counts = root.widgetCountsById;
+        for (const group of root.widgetGroups) {
+            let added = 0;
+            for (const widget of group.items)
+                if ((counts[widget.widgetId] ?? 0) > 0)
+                    added++;
+            out[group.key] = added;
+        }
+        return out;
+    }
+
     function widgetGroupAdded(group) {
-        let count = 0;
-        for (const widget of group.items)
-            if (root.widgetCount(widget.widgetId) > 0)
-                count++;
-        return count;
+        if (root._destroying || !group)
+            return 0;
+        return root.widgetGroupAddedByKey[group.key] ?? 0;
     }
 
     // The flattened list a query searches, prepared once per catalogue rather
@@ -574,11 +599,15 @@ Item {
     // The lock's widget layout: the Lockscreen tab and the AOD tab both edit it.
     readonly property bool lockTab: GlobalStates.editLockLayout
     readonly property bool aodTab: GlobalStates.editAodPreview
+    readonly property bool fixedLock: GlobalStates.editLockPreview && Config.neuralLockLayout
+    readonly property bool widgetAod: root.aodTab && Config.neuralLockLayout && !GlobalStates.aodUsesClockFace
     function sectionFitsTab(section) {
         // Only what the toolbar offers on each tab. A widget's own page
         // (a right-click on one in the AOD preview) is still a widgets page.
         if (root.aodTab)
-            return section === "aod" || (section === "widgets" && root.page !== "");
+            return section === "aod" || (section === "widgets" && (root.widgetAod || root.page !== ""));
+        if (root.fixedLock)
+            return section === "lock";
         if (root.lockTab)
             return section === "widgets" || section === "lock";
         return section !== "lock" && section !== "aod";
@@ -589,6 +618,8 @@ Item {
     }
     onLockTabChanged: root.dropMisplacedSection()
     onAodTabChanged: root.dropMisplacedSection()
+    onFixedLockChanged: root.dropMisplacedSection()
+    onWidgetAodChanged: root.dropMisplacedSection()
 
     readonly property bool anyLockFork: root.activeWidgets.some(entry =>
         WidgetPlacement.fork(entry, root.screenName, true) !== null)
@@ -761,6 +792,8 @@ Item {
 
         ColumnLayout {
             id: column
+            LayoutMirroring.enabled: Config.interfaceRtl
+            LayoutMirroring.childrenInherit: true
             anchors.fill: parent
             anchors.margins: 14
             spacing: 8
@@ -794,7 +827,7 @@ Item {
 
                     MaterialSymbol {
                         anchors.centerIn: parent
-                        text: root.atRoot ? root.headerSymbol : "arrow_back"
+                        text: root.atRoot ? root.headerSymbol : Config.interfaceRtl ? "arrow_forward" : "arrow_back"
                         iconSize: 22
                         color: Appearance.colors.colOnSurface
                     }
@@ -827,13 +860,17 @@ Item {
                 text: root.section === "apps"
                     ? Translation.tr("Add apps, pairs or folders to the home screen, or drag to place them.")
                     : root.section === "widgets"
-                    ? (root.lockTab
+                    ? (root.widgetAod
+                        ? Translation.tr("Add widgets here and drag them into place on the Always On Display.")
+                        : root.lockTab
                         ? Translation.tr("Drag a widget onto the lock screen to place it, or click to add one. Drag one back here to remove it.")
                         : Translation.tr("Drag a widget onto the desktop to place it, or click to add one. Drag one back here to remove it."))
                     : root.section === "lock"
-                        ? Translation.tr("What the lock screen shows besides your widgets.")
+                        ? (root.fixedLock ? Translation.tr("Choose what appears in the centered card. Your classic layout stays saved.")
+                            : Translation.tr("What the lock screen shows besides your widgets."))
                     : root.section === "aod"
-                        ? Translation.tr("What the screen shows when it goes dark. With Widgets, drag them on the card: the AOD keeps the lock screen's layout.")
+                        ? (Config.neuralLockLayout ? Translation.tr("Choose a clock face or arrange widgets on the Always On Display.")
+                            : Translation.tr("What the screen shows when it goes dark. With Widgets, drag them on the card: the AOD keeps the lock screen's layout."))
                     : root.section === "style"
                         ? Translation.tr("Presets, light or dark, and the colours everything is drawn in. Changes apply at once; undo takes them back.")
                     : root.section === "wallpaper"
@@ -1040,7 +1077,7 @@ Item {
             delegate: EditPanelRow {
                 required property var modelData
                 required property int index
-                readonly property int added: root.widgetGroupAdded(modelData)
+                readonly property int added: root.widgetGroupAddedByKey[modelData.key] ?? 0
                 width: categoryList.width
                 first: index === 0
                 last: index === root.widgetGroups.length - 1
@@ -1183,8 +1220,9 @@ Item {
             searching: root.searching
             lockTab: root.lockTab
             staggerStep: root.staggerStep
-            countOf: widgetId => root.widgetCount(widgetId)
-            captionOf: widget => root.widgetCategoryTitle(widget)
+            countsById: root.widgetCountsById
+            countOf: widgetId => (root && !root._destroying) ? (root.widgetCountsById[widgetId] ?? 0) : 0
+            captionOf: widget => (root && !root._destroying) ? root.widgetCategoryTitle(widget) : ""
 
             onAddOne: widgetId => root.addInstanceRequested(widgetId)
             onRemoveOne: widgetId => Config.removeLastWidgetInstance(widgetId)
@@ -1880,6 +1918,17 @@ Item {
                 width: lockRoot.width
                 spacing: 3
 
+                EditOptionChips {
+                    label: Translation.tr("Lock screen layout")
+                    compact: false
+                    currentValue: Config.neuralLockLayout ? "neural" : "classic"
+                    onSelected: value => Config.options.lock.layout = value
+                    options: [
+                        { displayName: Translation.tr("Classic"), icon: "view_agenda", value: "classic" },
+                        { displayName: Translation.tr("Neural Expressive"), icon: "grid_view", value: "neural" }
+                    ]
+                }
+
                 Repeater {
                     model: root.lockSwitches
 
@@ -1900,12 +1949,12 @@ Item {
                 }
 
                 EditPanelSectionLabel {
-                    visible: root.hiddenLockIslands.length > 0
+                    visible: !Config.neuralLockLayout && root.hiddenLockIslands.length > 0
                     text: Translation.tr("Hidden from the toolbars")
                 }
 
                 Repeater {
-                    model: root.hiddenLockIslands
+                    model: Config.neuralLockLayout ? [] : root.hiddenLockIslands
 
                     delegate: EditPanelRow {
                         required property string modelData
@@ -1926,6 +1975,7 @@ Item {
                     Layout.topMargin: 10
                     first: true
                     last: false
+                    visible: !Config.neuralLockLayout
                     rowEnabled: root.anyLockFork
                     symbol: "reset_wrench"
                     title: Translation.tr("Use desktop layout")
@@ -1940,6 +1990,7 @@ Item {
                     last: true
                     destructive: true
                     symbol: "view_agenda"
+                    visible: !Config.neuralLockLayout
                     title: Translation.tr("Reset the islands")
                     subtitle: Translation.tr("Their order, and everything hidden from them")
                     trailingKind: "none"

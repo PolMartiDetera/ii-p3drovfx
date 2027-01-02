@@ -40,7 +40,10 @@ happens (`~/Projects/ii-tools/tools/measure.sh` checks this).
   phone that is not connected (at the address it last connected from) and to the LAN
   broadcast: at start (0, 3, 10, 30 and 90 s) and again after a resume. The app listens
   there while it stays connected and retries that PC at once, instead of waiting out a
-  backoff that a sleeping phone stretches to many minutes.
+  backoff that a sleeping phone stretches to many minutes. A connected phone hears the
+  broadcast too: it sends `ping` and drops its socket only if nothing comes back in 8 s.
+  Apps up to 1.7.2 drop it at once when it is over 10 s old, so while some phone is
+  connected the 30 and 90 s ones go only to the phones that are away.
 
 - **USB** (no network needed): while the helper runs, the shell (`IiLinkUsbService`) sets
   `adb reverse tcp:<port> tcp:<port>` on each phone plugged in with USB debugging allowed
@@ -97,6 +100,7 @@ After `authOk` every frame is a JSON object with a `t` field:
 | shell → phone | file, purpose `wallSync` (name = hash of the wallpaper path) | Cap `wallSync` (phone, off by default: "Use the PC's wallpaper"). The desktop wallpaper as a JPEG of at most 3840 px (a video's first frame), made once per image (`<state>/wallsync/`), sent when the wallpaper changes and when such a phone connects. The phone keeps it and hands it to its own wallpaper app (One UI's *Set as wallpaper*, else the launcher's or the system's cropper), whose dialog crops it and sets home, lock or both: at once with the app on screen, else from a notification. It does not ask twice for the same name, and lists the one it keeps in `caps.have.wallSync`, which the shell does not send again. `iiTools.wallSync.enable` turns the sending off. |
 | phone → shell | `media` gains `"url":"https://…"` | Only when the phone's app gives the track a web page (an http(s) `METADATA_KEY_MEDIA_URI`/`MEDIA_ID`, or a Spotify track/episode URI turned into its open.spotify.com page). The helper publishes it as `xesam:url` on the phone's MPRIS player; the phone tab's media card then shows *Continue on PC*, which opens the page at the playing position (`IiLinkService.continueOnPc`) and pauses the phone. |
 | phone → shell | `{"t":"get","what":"wallpaper"}` → file, purpose `wallSave` | Cap `wallSave` (shell, with `iiTools.wallSync.enable`). The app's *Save the PC's wallpaper* button: the same 3840 px JPEG as `wallSync`, uncropped, filed by the phone in Pictures/ii tools so the user can crop or move it. `{"t":"err","code":"unavailable"}` when it cannot be made. |
+| phone → shell | `phoneWall`, and files of that purpose | Cap `phoneWall` on both sides. The phone's own home and lock wallpaper, for the PC's drawing of the phone: see *Phone wallpaper*. |
 | shell → phone | `{"t":"display","monitor","brightness":0–1\|-1,"floor","night":bool,"temp":K,"auto":bool}` | cap `display` (with `remote`). The focused monitor's brightness (`Brightness`: backlight or DDC/CI; -1 when it cannot be read; `floor` is the lowest the shell allows) and the night light. Pushed whole on change (≤ 16/s) only after `sub display`, which the phone sends while the remote screen is open. Commands: `cmd brightness` (arg 0–1), `cmd night` (arg bool, a manual toggle like the quick toggle), `cmd nightTemp` (arg 1200–6500 K, writes `light.night.colorTemperature`). |
 | phone → shell | `{"t":"caps","caps":["calls"],"have":{"look":["<md5>"],"wallSync":["<md5>"],"pcMediaArt":["<md5>"],"voiceAvatar":["<id>_<hash>"]}}` | What this phone does for the PC. Sent on connect and when it changes. `have` (shell cap `have`) lists the images the phone kept from earlier connections: the shell sends only the topic for those, not the file again (a reconnect used to cost the 3840 px wallpaper each time). Older phones send no `have` and get every file. |
 | phone → shell | `{"t":"quiet","on":bool}` | Shell cap `quiet`. The phone's screen went off (`true`) or on (`false`); also sent right after `hello` when it connects with the screen off. While quiet, the shell holds `workspaces`, `modes`, `presets`, `audio`, `deck`, `state`, `clip`, `look`, `display`, `focus` and `voiceSummary` (an answer with an `id` excepted), keeps only the latest of each, and sends them when the screen comes on. Everything else (calls, notifications, `pcLive`, `pcMedia`, `act`, answers, files) goes at once. Cleared when the phone disconnects. |
@@ -684,6 +688,27 @@ is on and it holds `READ_MEDIA_IMAGES` or `READ_MEDIA_VISUAL_USER_SELECTED`; wit
 dimensions (swapped when `ORIENTATION` is 90 or 270); `album` is `<bucket id>`; `path` is
 the phone's absolute path (`DATA`), used to open videos through the SFTP mount.
 
+## Phone wallpaper
+
+The phone's own wallpaper, for whatever on the PC draws the phone (cap `phoneWall` on both
+sides: the shell puts it in `hello.caps` while `iiTools.phoneWall.enable` is on, and the
+phone puts it in `caps` while its *Show my wallpaper on the PC* switch is on, off by
+default). The phone names its images and the PC asks only for the ones it lacks.
+
+| Direction | Message | |
+| --- | --- | --- |
+| shell → phone | `{"t":"get","what":"phoneWall"}` | When a phone that has the cap connects, or gains it. |
+| phone → shell | `{"t":"phoneWall","home":"<md5>"\|"","lock":"<md5>"\|"","why":""\|"permission"\|"live"}` | The answer, and again when the wallpaper changes while connected. `lock` is `""` when the lock screen shows the home image (or has a live wallpaper of its own). `home` is `""` when there is no image to send, and `why` says so: `live` (a live wallpaper has none) or `permission` (Android 13+ lets only an app with *All files access* read it); the shell keeps the last images then. |
+| shell → phone | `{"t":"get","what":"phoneWallImage","keys":["<md5>",…]}` | The images this PC does not have. |
+| phone → shell | file, purpose `phoneWall`, name `<md5>.jpg` | One per key, to the PC that asked: a JPEG of at most 1440 px in height, named by the md5 of its bytes. Refused with `bad_arg` when it was not the one asked for or its bytes are not those of its name, `too_large` over 8 MiB, `disabled`. |
+
+The shell (`PhoneWallService`, `phone_wall.sh`) keeps them in `<state>/phonewall/<dev>/`
+(0700), so they are there while the phone is away, and says which are in use in
+`index.json` beside them: `{"home":"<file>"\|"","lock":"<file>"\|"","why":""}`. Readers, in
+any process, watch that file: it is replaced in one step and only once every image it names
+is there. The images go when the wallpaper changes, the phone stops sharing or is unpaired,
+or the shell's switch goes off.
+
 ## Webcam
 
 The phone's camera as a PC webcam: a v4l2loopback device (`/dev/videoN`, every app lists it) or, with no loopback module, a PipeWire camera node (`iiTools.camera.output`: `auto`, `v4l2`, `pipewire`; cap `camera` on both sides: the shell puts it in `hello.caps` while `iiTools.camera.enable` is on, and the phone puts it in `caps` while it has a camera). Live camera controls reuse `lens`, `aspect`, `quality`, `torch`, `zoom`, and `stabilize` as reported by the phone.
@@ -753,10 +778,47 @@ instead of the WebSocket, at the network's speed and up to 16 GiB (lane.rs, File
   withdraws the offer. An offer not taken in 15 s is dropped with `err` `timeout`.
 - **PC → phone:** for a phone with `fileLane` in its `caps`, `sendFile` of a file of at
   least 1 MiB sends the header with `"lane":"<token>"` and no binary frames; the phone pulls
-  the bytes over the lane, and `fileSent` follows once they are written. A phone that
+  the bytes over the lane (`fileSendProgress`), and `fileSent` follows once they are written. A phone that
   cannot reach it answers `{"t":"lane","id":N,"err":"connect"}` and gets the file over the
   WebSocket (up to 64 MiB), else `fileSendFailed`. The phone answers `ok`/`err` as before,
   `too_large` too when its storage cannot hold the file.
+
+### Fast lane over UDP
+
+TCP takes every lost packet for a full network and slows down. To a PC with the cap
+`fileLaneUdp` the phone sends the file as UDP datagrams beside the lane instead (UdpLane.kt,
+lane_udp.rs), at the rate the PC confirms, and sends again only what is missing. Phone → PC
+only; over USB the lane stays TCP, as `adb reverse` carries nothing else. The header, the
+token and the `ok`/`err` are those of the fast lane. The helper says it can (`laneUdp` in
+`ready`) and the shell turns that into the cap.
+
+The lane opens with `IIU1` instead of `IIL1`, then TLS and the token as above. Then:
+
+1. Phone → PC: `u16`, the phone's UDP port.
+2. PC → phone: `u16`, a port of the PC's for this file, then 16 bytes of key for the data and
+   16 for the answers. Port 0: no UDP here, step 4 from byte 0.
+3. The file goes over UDP while the lane stays open.
+4. Only if UDP stops, phone → PC: `u64`, the position it goes on from, then the rest of the
+   file on the lane. The position is never past what the PC has in order; what it already has
+   is skipped.
+5. PC → phone: one byte, `0` landed or `1` failed.
+
+The phone gives up on UDP when no datagram is answered in 700 ms, or nothing is confirmed for
+2 s. Until it hears the phone, the PC sends it empty answers, which opens the PC's firewall for
+the way back without a rule of its own.
+
+Numbers are big-endian. A datagram is `[u8 0xA8][u8 type][u64 number]`, the AEAD's associated
+data, then the content sealed with AES-128-GCM and its tag. The nonce is four zero bytes and the
+number, never used twice under one key: what is sent again takes a new number.
+
+| Type | Way | Content |
+| --- | --- | --- |
+| 1 data | phone → PC | `[u32 chunk][u16 chunk size]`, then the bytes. Chunk `n` starts at `n × size`. |
+| 2 probe | phone → PC | Zeros up to the size being tried: 1472 bytes (1452 on IPv6, or a VPN's MTU), then 1200. |
+| 3 answer | PC → phone | `[u16 largest probe][u32 chunks in order from the start][u32 first chunk without room yet, 0 before any][u32 µs since the last datagram][u64 one past the highest number][u64 base]`, then one bit per number from the base, high bit first. Every number before the base arrived, or is older than the last 8192. |
+
+An answer goes every 2 ms while data comes and every 50 ms otherwise. A lost one does not
+matter: the next says all it did.
 
 | `purpose` | Needs | The shell |
 | --- | --- | --- |
@@ -842,7 +904,7 @@ events `pcPeers {list:[{fp,name,hosts,pairedAt,lastSeen}]}`, `pcConnected {pc,na
 
 | Helper → shell | |
 | --- | --- |
-| `{"ev":"ready","port","fp","name","addrs":[…],"wake":[{iface,mac,broadcast,wifi}],"discovery":bool}` | Listening. `wake`: the LAN adapters, wired first. |
+| `{"ev":"ready","port","fp","name","addrs":[…],"wake":[{iface,mac,broadcast,wifi}],"discovery":bool,"laneUdp":true}` | Listening. `wake`: the LAN adapters, wired first. `laneUdp`: this helper takes files over UDP, so the shell adds `fileLaneUdp` to its caps. |
 | `{"ev":"peers","list":[{id,name,model,pairedAt,lastSeen}]}` | At start and on every change. |
 | `{"ev":"pairing","url","qr":["0101…",…],"expires":ms}` | A pairing window opened. |
 | `{"ev":"paired","dev":{id,name,model}}` | Sent after `peers`, before `pairingEnd`. |
@@ -851,6 +913,8 @@ events `pcPeers {list:[{fp,name,hosts,pairedAt,lastSeen}]}`, `pcConnected {pc,na
 | `{"ev":"msg","dev","m":{…}}` | A message from an authenticated phone. |
 | `{"ev":"fileStart","dev","id","name","size","purpose","target"}` | A file header was accepted; bytes follow. |
 | `{"ev":"fileProgress","dev","id","received"}` | At most every 1 % and 150 ms. |
+| `{"ev":"fileSendStart","dev","id","size"}` | A `sendFile` was taken, before its first byte. |
+| `{"ev":"fileSendProgress","dev","id","sent","size"}` | A file on its way to a phone over a lane, at most every 250 ms. Over the WebSocket (small files) there is none. |
 | `{"ev":"fileAbort","dev","id"}` | A file dropped before its end (bad chunk, new header, socket closed). |
 | `{"ev":"file","dev","id","path","name","purpose","target"}` | A file arrived whole (see *Files*). |
 | `{"ev":"galleryThumbs","dev","ids":[…]}` | Coalesced `galleryThumb` item ids (numbers), at most every 100 ms per phone and flushed on disconnect. |
@@ -869,6 +933,7 @@ events `pcPeers {list:[{fp,name,hosts,pairedAt,lastSeen}]}`, `pcConnected {pc,na
 | `{"op":"send","dev":"<id>"\|"*","m":{…}}` | |
 | `{"op":"kick","dev"}` | Close a connection. |
 | `{"op":"sendFile","dev","id","path","name"?,"purpose","delete"?}` | A file to a phone: the same `file` header and binary frames, the other way. `fileSent` / `fileSendFailed` with the id once queued; `delete` removes the file then. |
+| `{"op":"cancelFile","dev","id"}` | Gives up a `sendFile` going over a lane; `fileSendFailed` follows. |
 | `{"op":"camera","a":"arm","dev","sid","device":"/dev/videoN","mirror":bool,"rotate":0\|90\|180\|270}` or `{…,"sink":"pipewire"}` | Arm a session (one at a time; a new one ends the old with `stopped`). v4l2: `ffmpeg -f h264 -i pipe:0 … -f v4l2 <device>`, plus the PipeWire node below fed the same pictures on a queue of its own (best effort: it may drop pictures or die without ending the session), because a loopback device with `exclusive_caps=1` is output-only until written and sends no uevent when it turns into a camera, so WirePlumber never makes it a source and PipeWire apps (Firefox, OBS, the camera portal) would not see it; skipped when `pw-dump` already lists a `Video/Source` with that `api.v4l2.path`; a size the device refuses (an app holds it) is scaled and padded into the old one. PipeWire: `gst-launch-1.0 fdsrc ! rawvideoparse ! videoconvert ! pipewiresink mode=provide` with `media.class=Video/Source`, `media.role=Camera`, node `ii-tools-camera`. `rotate` adds to the phone's `rot`. Two stages: the decoder (`ffmpeg`, H.264 → raw I420 at the session's size, turned, mirrored, fitted) restarts on any picture change; the writer (the device or the node) stays open the whole session and repeats the last picture every 200 ms while none comes, so the camera never vanishes; a writer that ends anyway (an app opening the device) is opened again at the same size, and only the third end in 30 s ends the session with `device`. The writers' and the decoder's errors go to the shell's log (`camera writer: …`, `camera decoder: …`). The first picture fixes the size; a later aspect or turn is fitted into it. A dropped socket has 20 s to reconnect with the same token (the phone retries by itself); `{"t":"bye"}` on the socket ends at once. |
 | `{"op":"camera","a":"config","mirror":bool,"rotate":0\|90\|180\|270}` | Update `ffmpeg` mirror/rotation live (restarts `ffmpeg`). |
 | `{"op":"camera","a":"stop"}` | Stop the armed/running camera helper session. |
